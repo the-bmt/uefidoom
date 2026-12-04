@@ -28,6 +28,16 @@ jobs:
             --recurse-submodules --shallow-submodules \
             https://github.com/tianocore/edk2.git
           git clone --depth 1 https://github.com/tianocore/edk2-libc.git
+          # doom.inf lists AudioPkg/AudioPkg.dec under [Packages], so it is a build dependency
+          git clone --depth 1 https://github.com/FangJiaZhen/AudioPkg.git audiopkg-src
+
+      - name: Lay out AudioPkg as an edk2 package
+        run: |
+          DEC=$(find audiopkg-src -name AudioPkg.dec | head -n1)
+          test -n "$DEC" || { echo "AudioPkg.dec not found"; find audiopkg-src -maxdepth 2; exit 1; }
+          mkdir -p audiopkg-root
+          cp -r "$(dirname "$DEC")" audiopkg-root/AudioPkg
+          ls audiopkg-root/AudioPkg
 
       - name: Build BaseTools
         run: make -C edk2/BaseTools -j"$(nproc)"
@@ -54,7 +64,7 @@ jobs:
 
       - name: Build doom.efi
         run: |
-          export PACKAGES_PATH="$PWD/edk2:$PWD/edk2-libc"
+          export PACKAGES_PATH="$PWD/edk2:$PWD/edk2-libc:$PWD/audiopkg-root"
           cd edk2
           source edksetup.sh
           build -a X64 -t GCC5 -b DEBUG \
