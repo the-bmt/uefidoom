@@ -10,20 +10,17 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04   # pinned: gcc 13, avoids surprises from runner image changes
+    runs-on: windows-2022   # pinned: ships VS 2022, which edk2 supports (windows-latest has VS 2026, which it doesn't)
     steps:
       - name: Checkout uefidoom
         uses: actions/checkout@v4
         with:
           path: src
 
-      - name: Install dependencies
+      - name: Clone edk2, edk2-libc, AudioPkg
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential uuid-dev nasm acpica-tools python3 git rsync
-
-      - name: Clone edk2 and edk2-libc
-        run: |
+          git config --global core.autocrlf false
           git clone --depth 1 --branch "$EDK2_TAG" \
             --recurse-submodules --shallow-submodules \
             https://github.com/tianocore/edk2.git
@@ -32,6 +29,7 @@ jobs:
           git clone --depth 1 https://github.com/FangJiaZhen/AudioPkg.git audiopkg-src
 
       - name: Lay out AudioPkg as an edk2 package
+        shell: bash
         run: |
           DEC=$(find audiopkg-src -name AudioPkg.dec | head -n1)
           test -n "$DEC" || { echo "AudioPkg.dec not found"; find audiopkg-src -maxdepth 2; exit 1; }
@@ -39,17 +37,16 @@ jobs:
           cp -r "$(dirname "$DEC")" audiopkg-root/AudioPkg
           ls audiopkg-root/AudioPkg
 
-      - name: Build BaseTools
-        run: make -C edk2/BaseTools -j"$(nproc)"
-
       - name: Add uefidoom to AppPkg
+        shell: bash
         run: |
           INF=$(find src -name doom.inf | head -n1)
           test -n "$INF" || { echo "doom.inf not found in repo"; exit 1; }
           SRC_DIR=$(dirname "$INF")
           DEST=edk2-libc/AppPkg/Applications/uefidoom
           mkdir -p "$DEST"
-          rsync -a --exclude='.git' --exclude='.github' "$SRC_DIR"/ "$DEST"/
+          cp -r "$SRC_DIR"/. "$DEST"/
+          rm -rf "$DEST/.git" "$DEST/.github"
 
           DSC=edk2-libc/AppPkg/AppPkg.dsc
           grep -q '^\[LibraryClasses\]' "$DSC"
@@ -59,19 +56,18 @@ jobs:
           fi
           sed -i '/^\[Components\]/a\  AppPkg/Applications/uefidoom/doom.inf' "$DSC"
 
-          # old Doom code vs modern GCC: don't let warnings fail the build
-          printf '\n[BuildOptions]\n  GCC:*_*_*_CC_FLAGS = -Wno-error -std=gnu11\n' >> "$DEST/doom.inf"
-
       - name: Build doom.efi
+        shell: cmd
         run: |
-          export PACKAGES_PATH="$PWD/edk2:$PWD/edk2-libc:$PWD/audiopkg-root"
+          set PACKAGES_PATH=%GITHUB_WORKSPACE%\edk2;%GITHUB_WORKSPACE%\edk2-libc;%GITHUB_WORKSPACE%\audiopkg-root
           cd edk2
-          source edksetup.sh
-          build -a X64 -t GCC5 -b DEBUG \
-            -p AppPkg/AppPkg.dsc \
-            -m AppPkg/Applications/uefidoom/doom.inf
+          call edksetup.bat Rebuild VS2022
+          if errorlevel 1 exit /b 1
+          build -a X64 -t VS2022 -b DEBUG -p AppPkg/AppPkg.dsc -m AppPkg/Applications/uefidoom/doom.inf
+          if errorlevel 1 exit /b 1
 
       - name: Collect output
+        shell: bash
         run: |
           mkdir -p out
           find edk2/Build -name doom.efi -exec cp {} out/ \;
