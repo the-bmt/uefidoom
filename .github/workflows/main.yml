@@ -1,78 +1,74 @@
-name: Build UEFI Doom (Windows)
+name: Build UEFI Doom
 
 on:
   push:
-    branches: [ main, master ]
   pull_request:
-    branches: [ main, master ]
   workflow_dispatch:
+
+env:
+  EDK2_TAG: edk2-stable202411
 
 jobs:
   build:
-    runs-on: windows-latest
-
+    runs-on: ubuntu-24.04   # pinned: gcc 13, avoids surprises from runner image changes
     steps:
-      - name: Checkout uefidoom repository
+      - name: Checkout uefidoom
         uses: actions/checkout@v4
         with:
-          path: uefidoom
+          path: src
 
-      - name: Set up NASM & Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install NASM
+      - name: Install dependencies
         run: |
-          choco install nasm -y
-          echo "C:\Program Files\NASM" >> $env:GITHUB_PATH
+          sudo apt-get update
+          sudo apt-get install -y build-essential uuid-dev nasm acpica-tools python3 git rsync
 
-      - name: Checkout EDK II and EDK II LibC
+      - name: Clone edk2 and edk2-libc
         run: |
-          git clone --recursive https://github.com/tianocore/edk2.git edk2
-          git clone https://github.com/tianocore/edk2-libc.git edk2-libc
-          xcopy /E /Y edk2-libc\* edk2\
+          git clone --depth 1 --branch "$EDK2_TAG" \
+            --recurse-submodules --shallow-submodules \
+            https://github.com/tianocore/edk2.git
+          git clone --depth 1 https://github.com/tianocore/edk2-libc.git
 
-      - name: Inject uefidoom into EDK II
+      - name: Build BaseTools
+        run: make -C edk2/BaseTools -j"$(nproc)"
+
+      - name: Add uefidoom to AppPkg
         run: |
-          mkdir edk2\AppPkg\Applications\uefidoom
-          xcopy /E /Y uefidoom\* edk2\AppPkg\Applications\uefidoom\
+          INF=$(find src -name doom.inf | head -n1)
+          test -n "$INF" || { echo "doom.inf not found in repo"; exit 1; }
+          SRC_DIR=$(dirname "$INF")
+          DEST=edk2-libc/AppPkg/Applications/uefidoom
+          mkdir -p "$DEST"
+          rsync -a --exclude='.git' --exclude='.github' "$SRC_DIR"/ "$DEST"/
 
-          # Register doom.inf inside AppPkg.dsc
-          $dscPath = "edk2\AppPkg\AppPkg.dsc"
-          (Get-Content $dscPath) -replace '\[Components\]', "[Components]`n  AppPkg/Applications/uefidoom/doom.inf" | Set-Content $dscPath
-          (Get-Content $dscPath) -replace '\[LibraryClasses\]', "[LibraryClasses]`n  SerialPortLib|PcAtChipsetPkg/Library/SerialIoLib/SerialIoLib.inf" | Set-Content $dscPath
+          DSC=edk2-libc/AppPkg/AppPkg.dsc
+          grep -q '^\[LibraryClasses\]' "$DSC"
+          grep -q '^\[Components\]' "$DSC"
+          if ! grep -qE '^\s*SerialPortLib\|' "$DSC"; then
+            sed -i '/^\[LibraryClasses\]/a\  SerialPortLib|PcAtChipsetPkg/Library/SerialIoLib/SerialIoLib.inf' "$DSC"
+          fi
+          sed -i '/^\[Components\]/a\  AppPkg/Applications/uefidoom/doom.inf' "$DSC"
 
-      - name: Set up Developer Command Prompt for Visual Studio
-        uses: ilammy/msvc-dev-cmd@v1
+          # old Doom code vs modern GCC: don't let warnings fail the build
+          printf '\n[BuildOptions]\n  GCC:*_*_*_CC_FLAGS = -Wno-error -std=gnu11\n' >> "$DEST/doom.inf"
 
-      - name: Build BaseTools and doom.efi
-        shell: cmd
+      - name: Build doom.efi
         run: |
+          export PACKAGES_PATH="$PWD/edk2:$PWD/edk2-libc"
           cd edk2
+          source edksetup.sh
+          build -a X64 -t GCC5 -b DEBUG \
+            -p AppPkg/AppPkg.dsc \
+            -m AppPkg/Applications/uefidoom/doom.inf
 
-          :: Set up EDK II environment using native Windows scripts
-          call edksetup.bat Reconfig
-
-          :: Compile BaseTools C tools for Windows using MSVC
-          cd BaseTools
-          nmake -f WinNt/Makefile
-          cd ..
-
-          :: Re-run setup to register 'build' command into PATH
-          call edksetup.bat
-
-          :: Build doom.efi targeting VS2015/VS2019/VS2022 toolchain
-          build -a X64 -t VS2015x86 -p AppPkg/AppPkg.dsc -b DEBUG
-
-      - name: Collect Output
-        shell: powershell
+      - name: Collect output
         run: |
-          New-Item -ItemType Directory -Path build_output -Force
-          Get-ChildItem -Path edk2\Build -Recurse -Filter "doom.efi" | Copy-Item -Destination build_output\
+          mkdir -p out
+          find edk2/Build -name doom.efi -exec cp {} out/ \;
+          ls -l out
+          test -f out/doom.efi
 
-      - name: Upload doom.efi Artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: doom-efi-windows-build
-          path: build_output/doom.efi
+          name: doom-efi
+          path: out/doom.efi
