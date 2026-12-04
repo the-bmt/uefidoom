@@ -56,15 +56,42 @@ jobs:
           fi
           sed -i '/^\[Components\]/a\  AppPkg/Applications/uefidoom/doom.inf' "$DSC"
 
+      - name: Install NASM
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          $nasm = "C:\Program Files\NASM"
+          if (-not (Test-Path "$nasm\nasm.exe")) { throw "nasm.exe not found at $nasm" }
+          $nasm | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
       - name: Build doom.efi
         shell: cmd
         run: |
           set PACKAGES_PATH=%GITHUB_WORKSPACE%\edk2;%GITHUB_WORKSPACE%\edk2-libc;%GITHUB_WORKSPACE%\audiopkg-root
+          set NASM_PREFIX=C:\Program Files\NASM\
           cd edk2
-          call edksetup.bat Rebuild VS2022
-          if errorlevel 1 exit /b 1
-          build -a X64 -t VS2022 -b DEBUG -p AppPkg/AppPkg.dsc -m AppPkg/Applications/uefidoom/doom.inf
-          if errorlevel 1 exit /b 1
+          call edksetup.bat Rebuild VS2022 > "%GITHUB_WORKSPACE%\basetools.log" 2>&1
+          if not exist "%EDK_TOOLS_BIN%\GenFw.exe" (
+            echo ===== BaseTools build FAILED, last 80 lines =====
+            powershell -NoProfile -Command "Get-Content -Tail 80 '%GITHUB_WORKSPACE%\basetools.log'"
+            exit /b 1
+          )
+          build -a X64 -t VS2022 -b DEBUG -p AppPkg/AppPkg.dsc -m AppPkg/Applications/uefidoom/doom.inf > "%GITHUB_WORKSPACE%\build.log" 2>&1
+          if errorlevel 1 (
+            echo ===== doom build FAILED, last 120 lines =====
+            powershell -NoProfile -Command "Get-Content -Tail 120 '%GITHUB_WORKSPACE%\build.log'"
+            exit /b 1
+          )
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            basetools.log
+            build.log
+          if-no-files-found: ignore
 
       - name: Collect output
         shell: bash
